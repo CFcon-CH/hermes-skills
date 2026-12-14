@@ -67,6 +67,7 @@ ISSUE_KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 ALLOWED_ISSUE_KEYS = {"KEY-1", "KEY-12", "KEY-123", "ADR-0007", "LICENSE-2"}
 # The product name may appear in attribution (frontmatter author, NOTICE, README) but not in skill bodies.
 FORBIDDEN_IN_SKILL_BODY = [(re.compile(r"\bkherep\b", re.IGNORECASE), "Kherep reference in skill text")]
+GENERATED_FILES = {".coverage", "coverage.xml"}
 TEXT_SUFFIXES = {".md", ".json", ".py", ".yml", ".yaml", ".txt", ""}
 
 
@@ -111,10 +112,9 @@ def parse_yaml_subset(text):
         match = re.match(r"^([A-Za-z0-9_-]+):(?:\s+(.*))?$", line.strip())
         if not match:
             raise YamlSubsetError(f"line {number}: expected 'key: value', got {line.strip()!r}")
-        while stack and indent <= stack[-1][0]:
+        # The root entry has indent -1, so the stack never empties.
+        while indent <= stack[-1][0]:
             stack.pop()
-        if not stack:
-            raise YamlSubsetError(f"line {number}: bad indentation")
         parent = stack[-1][1]
         key, value = match.group(1), match.group(2)
         if key in parent:
@@ -145,14 +145,40 @@ def load_skill(skill_dir):
     return parse_yaml_subset(fm_text), body, content
 
 
+def checkable_links(text):
+    """Markdown link targets the hub would resolve: no URLs, in-page anchors or mailto links."""
+    return [target for target in MD_LINK_RE.findall(text)
+            if "://" not in target and not target.startswith(("#", "mailto:"))]
+
+
+def unsafe_shell_lines(content):
+    """Line numbers inside shell fences where a backslash continuation is followed by a comment."""
+    unsafe = []
+    fence = None
+    for number, line in enumerate(content.splitlines(), 1):
+        if fence is None:
+            match = SHELL_FENCE_OPEN.match(line)
+            fence = match.group(1) if match else None
+            continue
+        if line.strip().startswith(fence):
+            fence = None
+            continue
+        if CONTINUATION_THEN_COMMENT.search(line):
+            unsafe.append(number)
+    return unsafe
+
+
 def skill_dirs():
     return sorted(p for p in SKILLS.iterdir() if p.is_dir())
 
 
-def text_files():
-    for path in sorted(REPO.rglob("*")):
-        rel = path.relative_to(REPO)
+def text_files(root=REPO):
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
         if ".git" in rel.parts or "__pycache__" in rel.parts or not path.is_file():
+            continue
+        # Coverage data files are binary and never committed (see .gitignore).
+        if path.name in GENERATED_FILES:
             continue
         if path.suffix in TEXT_SUFFIXES and path.name != "test_skills.py":
             yield path
@@ -171,6 +197,41 @@ class YamlSubsetTests(unittest.TestCase):
         with self.assertRaises(YamlSubsetError):
             parse_yaml_subset("description: Use when: something\n")
 
+    def test_scalar_edge_values(self):
+        self.assertIsNone(_scalar("   "))
+        self.assertEqual(_scalar("'it''s'"), "it's")
+        self.assertEqual(_scalar('"say \\"hi\\""'), 'say "hi"')
+        self.assertEqual(_scalar("[]"), [])
+        self.assertEqual(_scalar("[ ]"), [])
+        self.assertEqual(_scalar("[a, 'b', ]"), ["a", "b", None])
+        self.assertEqual(_scalar("plain text"), "plain text")
+
+    def test_scalar_errors(self):
+        for raw in ('"', "'open", '"open', "[a, b", "{a: b}", "&anchor", "*alias", "!tag", "|", ">",
+                    "%x", "@x", "`x", "key:", "a: b", "value # comment"):
+            with self.subTest(raw=raw), self.assertRaises(YamlSubsetError):
+                _scalar(raw)
+
+    def test_parser_skips_blank_and_comment_lines(self):
+        parsed = parse_yaml_subset("\n# comment\n  # indented comment\nname: x\n   \n")
+        self.assertEqual(parsed, {"name": "x"})
+
+    def test_parser_reads_empty_value_as_mapping(self):
+        self.assertEqual(parse_yaml_subset("a:\nb: c\n"), {"a": {}, "b": "c"})
+        self.assertEqual(parse_yaml_subset("a:   \n  b: c\n"), {"a": {"b": "c"}})
+
+    def test_parser_errors(self):
+        cases = {
+            "tab indentation": "a:\n\tb: c\n",
+            "not a mapping line": "- item\n",
+            "duplicate key": "a: b\na: c\n",
+            "nested duplicate key": "m:\n  a: b\n  a: c\n",
+            "bad scalar": "a: [x\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label), self.assertRaises(YamlSubsetError):
+                parse_yaml_subset(text)
+
     def test_fence_rules_match_hermes(self):
         with self.assertRaises(AssertionError):
             split_frontmatter("name: x\n")
@@ -179,6 +240,42 @@ class YamlSubsetTests(unittest.TestCase):
         fm, body = split_frontmatter("﻿---\nname: x\n---\nBody\n")
         self.assertEqual(fm.strip(), "name: x")
         self.assertEqual(body, "Body\n")
+
+
+class ContentHelperTests(unittest.TestCase):
+    def test_text_files_skips_generated_and_binary_paths(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in (".coverage", "coverage.xml", "notes.md", "image.png"):
+                (root / name).write_bytes(b"x")
+            (root / "__pycache__").mkdir()
+            (root / "__pycache__" / "cached.py").write_bytes(b"x")
+            self.assertEqual([p.name for p in text_files(root)], ["notes.md"])
+
+    def test_checkable_links_skip_urls_anchors_and_mail(self):
+        text = ("[a](references/x.md) [b](https://example.org/x) [c](#section) "
+                "[d](mailto:someone) [e](DEEP.md#part)")
+        self.assertEqual(checkable_links(text), ["references/x.md", "DEEP.md#part"])
+        self.assertEqual(checkable_links("no links here"), [])
+
+    def test_unsafe_shell_lines_only_inside_shell_fences(self):
+        content = "\n".join([
+            "outside \\ # not a shell block",   # 1: outside any fence
+            "```python",                        # 2: not a shell fence
+            "x = 1 \\ # ignored",               # 3: still outside a shell fence
+            "```",                              # 4
+            "```bash",                          # 5: opens a shell fence
+            "echo ok \\",                       # 6: safe continuation
+            "  --flag \\ # breaks paste",       # 7: unsafe
+            "```",                              # 8: closes the fence
+            "after \\ # outside again",         # 9
+            "~~~~ sh",                          # 10: tilde fence
+            "a \\  # also unsafe",              # 11
+            "~~~~",                             # 12
+        ])
+        self.assertEqual(unsafe_shell_lines(content), [7, 11])
+        self.assertEqual(unsafe_shell_lines("```bash\necho ok\n```\n"), [])
 
 
 class SkillTapTests(unittest.TestCase):
@@ -238,9 +335,7 @@ class SkillTapTests(unittest.TestCase):
         for skill_dir in skill_dirs():
             for md in [skill_dir / "SKILL.md"]:
                 text = md.read_text(encoding="utf-8")
-                for target in MD_LINK_RE.findall(text):
-                    if "://" in target or target.startswith(("#", "mailto:")):
-                        continue
+                for target in checkable_links(text):
                     path = target.split("#", 1)[0]
                     with self.subTest(file=str(md.relative_to(REPO)), link=target):
                         resolved = (md.parent / path).resolve()
@@ -252,16 +347,7 @@ class SkillTapTests(unittest.TestCase):
             _, _, content = load_skill(skill_dir)
             with self.subTest(skill=skill_dir.name):
                 self.assertIsNone(MACHINE_LOCAL.search(content))
-                fence = None
-                for number, line in enumerate(content.splitlines(), 1):
-                    if fence is None:
-                        match = SHELL_FENCE_OPEN.match(line)
-                        fence = match.group(1) if match else None
-                        continue
-                    if line.strip().startswith(fence):
-                        fence = None
-                        continue
-                    self.assertIsNone(CONTINUATION_THEN_COMMENT.search(line), f"line {number}")
+                self.assertEqual(unsafe_shell_lines(content), [], "continuation followed by a comment")
 
     def test_skills_sh_groupings_cover_every_skill(self):
         data = json.loads((REPO / "skills.sh.json").read_text(encoding="utf-8"))
@@ -294,5 +380,5 @@ class PrivacyTests(unittest.TestCase):
                         self.assertIsNone(pattern.search(text), label)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     unittest.main()
