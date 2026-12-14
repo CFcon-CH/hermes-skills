@@ -1,0 +1,16 @@
+Hermes Skills
+Copyright 2026 CFcon
+
+This product includes software developed by CFcon. The skills in this
+repository are derived from Kherep (https://github.com/CFcon-CH/kherep),
+also by CFcon and licensed under the Apache License, Version 2.0, and were
+adapted for Hermes Agent.
+
+The CFcon copyright covers only material that originates from CFcon. It does
+not extend to third-party material in this repository. The skills
+codebase-design, domain-modeling and improve-codebase-architecture are adapted
+from mattpocock/skills under the MIT License. See THIRD-PARTY.md for the
+attribution and the full MIT notice.
+
+Hermes Agent is a project of Nous Research. This repository is not affiliated
+with or endorsed by Nous Research.

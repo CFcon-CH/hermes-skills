@@ -1,0 +1,12 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "groupings": [
+    {"title": "Planning", "skills": ["grill"]},
+    {"title": "Writing", "skills": ["prose-humanizer", "linkedin-draft"]},
+    {"title": "Architecture", "skills": ["codebase-design", "domain-modeling", "improve-codebase-architecture"]},
+    {"title": "Delivery", "skills": ["deploy-workflow"]},
+    {"title": "Atlassian Forge", "skills": ["forge-bulk-op-pattern", "vite-base-forge"]},
+    {"title": "Knowledge", "skills": ["brain-drainage"]},
+    {"title": "Privacy", "skills": ["local-inference"]}
+  ]
+}
