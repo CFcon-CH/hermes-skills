@@ -1,0 +1,15 @@
+# The skills are Markdown; the only Python is the validation suite, which
+# Sonar analyses as source so its quality gate covers the repository's code.
+[run]
+branch = True
+relative_files = True
+include =
+    ./tests/*
+
+[report]
+fail_under = 100
+show_missing = True
+skip_covered = True
+
+[xml]
+output = coverage.xml
